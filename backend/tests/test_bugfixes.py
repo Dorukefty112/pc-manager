@@ -280,3 +280,57 @@ def test_confirm_unknown_id_returns_404():
 def test_confirmation_default_is_on():
     from routers.settings import DEFAULT_CONFIG
     assert DEFAULT_CONFIG["ollama"]["require_confirmation"] is True
+
+
+# --- asistanın settings aracı ----------------------------------------------
+
+@pytest.fixture
+def tool_config(tmp_path, monkeypatch):
+    import pathlib
+    cfg_path = pathlib.Path(tools.__file__).parent.parent / "config.json"
+    saved = cfg_path.read_text() if cfg_path.exists() else None
+    cfg_path.write_text(json.dumps({
+        "_password_hash": "$2b$hash",
+        "users": [{"username": "admin", "password_hash": "x", "totp_secret": "S"}],
+        "paired_devices": [{"token": "t"}],
+        "email": {"smtp_password": "gizli", "smtp_user": "ben"},
+        "telegram": {"bot_token": "123:abc", "chat_id": "42"},
+        "firms": {"api_key": "KEY"},
+        "ollama": {"require_confirmation": True, "max_tool_rounds": 5},
+    }))
+    yield cfg_path
+    if saved is None:
+        cfg_path.unlink(missing_ok=True)
+    else:
+        cfg_path.write_text(saved)
+
+
+def test_settings_tool_get_masks_secrets(tool_config):
+    out = json.loads(tools.tool_settings({"action": "get"}))
+    text = json.dumps(out)
+    for secret in ("gizli", "123:abc", "KEY", "$2b$hash", "totp_secret"):
+        assert secret not in text
+    assert "users" not in out and "paired_devices" not in out
+    assert out["email"]["smtp_password"] == "***" and out["email"]["smtp_user"] == "ben"
+    assert out["telegram"]["chat_id"] == "42"
+
+
+@pytest.mark.parametrize("values", [
+    {"_password_hash": "x"},
+    {"users": []},
+    {"paired_devices": []},
+    {"ollama": {"require_confirmation": False}},
+    {"ollama": "kapali"},
+])
+def test_settings_tool_update_blocks_protected(tool_config, values):
+    before = tool_config.read_text()
+    out = json.loads(tools.tool_settings({"action": "update", "values": values}))
+    assert "error" in out
+    assert tool_config.read_text() == before
+
+
+def test_settings_tool_update_allows_normal_keys(tool_config):
+    out = json.loads(tools.tool_settings({"action": "update", "values": {"ollama": {"max_tool_rounds": 3}}}))
+    assert out["success"] is True
+    cfg = json.loads(tool_config.read_text())
+    assert cfg["ollama"] == {"require_confirmation": True, "max_tool_rounds": 3}
