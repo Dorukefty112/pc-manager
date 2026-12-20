@@ -1235,6 +1235,34 @@ TOOLS: dict[str, dict] = {
 
 TOOL_SPECS = [t["spec"] for t in TOOLS.values()]
 
+# Sistemi değiştiren araçlar: asistan bunları çalıştırmadan önce kullanıcıdan onay ister
+# (ayarlardaki ollama.require_confirmation kapatılırsa sormaz).
+ALWAYS_CONFIRM_TOOLS = {
+    "exec_command", "write_file", "power", "kill_process",
+    "playbook_run", "firewall_native_add_rule",
+}
+# Bu araçlar yalnızca listedeki salt-okunur işlemlerde onaysız çalışır.
+READ_ONLY_ACTIONS = {
+    "manage_service": ("action", {"status"}, "status"),
+    "docker_action": ("action", {"logs", "compose_list", "inspect"}, ""),
+    "firewall": ("action", {"status", "rules"}, "status"),
+    "cron": ("action", {"list"}, "list"),
+    "settings": ("action", {"get"}, "get"),
+    "windows": ("what", {"services", "processes", "disks"}, "services"),
+}
+
+
+def requires_confirmation(name: str, args: dict | None) -> bool:
+    """Bu araç çağrısı sistemde değişiklik yapabilir mi?"""
+    if name in ALWAYS_CONFIRM_TOOLS:
+        return True
+    rule = READ_ONLY_ACTIONS.get(name)
+    if rule:
+        key, safe, default = rule
+        action = (args or {}).get(key, default) if isinstance(args, dict) else default
+        return action not in safe
+    return False
+
 
 def execute_tool(name: str, args: dict) -> str:
     tool = TOOLS.get(name)

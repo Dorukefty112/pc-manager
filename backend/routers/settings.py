@@ -6,7 +6,7 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException, Header
 from auth import _hash_bcrypt, verify_token
 from dependencies import require_auth
-from users import sync_setup_password
+from users import sync_setup_password, MIN_PASSWORD_LEN as MIN_PASSWORD_LENGTH
 
 router = APIRouter(tags=["settings"])
 
@@ -59,6 +59,9 @@ DEFAULT_CONFIG = {
     "ollama": {
         "model": "ssfdre38/gemma4-turbo:e4b",
         "max_tool_rounds": 5,
+        # Asistan komut çalıştırma, dosya yazma, kapatma gibi işlemlerden önce onay ister.
+        # Ayarlardan kapatılabilir.
+        "require_confirmation": True,
     },
     "telegram": {
         "bot_token": "",
@@ -155,10 +158,14 @@ def complete_setup(body: dict, authorization: str = Header(None)):
             raise HTTPException(status_code=403, detail="Bu işlem için yönetici yetkisi gerekli")
     site_name = (body.get("site_name") or "PC Manager").strip()
     admin_name = (body.get("admin_name") or "").strip()
-    password = body.get("password", "")
-
-    if not password:
-        password = "pcmanager"
+    password = body.get("password") or ""
+    if not isinstance(password, str) or not password.strip():
+        raise HTTPException(status_code=400, detail="Şifre boş olamaz")
+    if len(password) < MIN_PASSWORD_LENGTH:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Şifre en az {MIN_PASSWORD_LENGTH} karakter olmalı",
+        )
 
     cfg = _load_config()
     cfg["setup"] = {

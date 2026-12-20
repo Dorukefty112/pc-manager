@@ -1,4 +1,5 @@
 import os
+import re
 import json
 import time
 import uuid
@@ -20,6 +21,31 @@ PLAYBOOKS_FILE = DATA_DIR / "playbooks.json"
 RUNS_FILE = DATA_DIR / "playbook_runs.json"
 
 active_runs: dict[str, dict] = {}
+
+# Her paket yöneticisinin kendi sözdizimi var; "pm -y install" yalnızca apt/dnf/yum'da çalışır.
+_PKG_COMMANDS = {
+    "apt": {"install": ["apt-get", "install", "-y"], "remove": ["apt-get", "remove", "-y"]},
+    "dnf": {"install": ["dnf", "install", "-y"], "remove": ["dnf", "remove", "-y"]},
+    "yum": {"install": ["yum", "install", "-y"], "remove": ["yum", "remove", "-y"]},
+    "pacman": {"install": ["pacman", "-S", "--noconfirm"], "remove": ["pacman", "-R", "--noconfirm"]},
+    "zypper": {"install": ["zypper", "--non-interactive", "install"],
+               "remove": ["zypper", "--non-interactive", "remove"]},
+    "pkg": {"install": ["pkg", "install", "-y"], "remove": ["pkg", "uninstall", "-y"]},
+}
+_PKG_NAME_RE = re.compile(r"^[A-Za-z0-9@+_.:][A-Za-z0-9@+_.:=<>~-]*$")
+
+
+def _package_cmd(pm: str, action: str, name: str) -> list[str]:
+    """Paket yöneticisine uygun kurulum/kaldırma komutunu üret."""
+    actions = _PKG_COMMANDS.get(pm)
+    if not actions:
+        raise ValueError(f"Desteklenmeyen paket yöneticisi: {pm}")
+    if action not in actions:
+        raise ValueError(f"Bilinmeyen paket işlemi: {action}")
+    names = (name or "").split()
+    if not names or not all(_PKG_NAME_RE.match(n) for n in names):
+        raise ValueError(f"Geçersiz paket adı: {name!r}")
+    return actions[action] + names
 
 def _load_json(path, default=None):
     if path.exists():
@@ -156,15 +182,17 @@ def _run_step(step):
                 result["exit_code"] = 1
                 result["status"] = "failed"
             else:
-                pm_actions = {
-                    "install": [pm, "-y", "install", name],
-                    "remove": [pm, "-y", "remove", name],
-                }
-                cmd = pm_actions.get(action, pm_actions["install"])
-                r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
-                result["output"] = (r.stdout or r.stderr)[:2000]
-                result["exit_code"] = r.returncode
-                result["status"] = "success" if r.returncode == 0 else "failed"
+                try:
+                    cmd = _package_cmd(pm, action, name)
+                except ValueError as e:
+                    result["output"] = str(e)
+                    result["exit_code"] = 1
+                    result["status"] = "failed"
+                else:
+                    r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+                    result["output"] = (r.stdout or r.stderr)[:2000]
+                    result["exit_code"] = r.returncode
+                    result["status"] = "success" if r.returncode == 0 else "failed"
 
         elif step["type"] == "file":
             action = step.get("action", "write")

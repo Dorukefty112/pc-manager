@@ -27,7 +27,7 @@ export default function Setup() {
   const handleSubmit = async () => {
     setError('')
     if (!form.password) { setError(t('Şifre gerekli')); return }
-    if (form.password.length < 4) { setError(t('Şifre en az 4 karakter olmalı')); return }
+    if (form.password.length < 6) { setError(t('Şifre en az 6 karakter olmalı')); return }
     if (form.password !== form.confirm) { setError(t('Şifreler eşleşmiyor')); return }
     if (!form.site_name.trim()) { setError(t('Site adı gerekli')); return }
     setSubmitting(true)
@@ -144,7 +144,7 @@ export default function Setup() {
                 </div>
               </div>
               <div style={{ position: 'relative' }}>
-                <input type={showPassword ? 'text' : 'password'} value={form.password} onChange={e => update('password', e.target.value)} placeholder={t('En az 4 karakter')}
+                <input type={showPassword ? 'text' : 'password'} value={form.password} onChange={e => update('password', e.target.value)} placeholder={t('En az 6 karakter')}
                   style={{ borderRadius: 12, padding: '12px 44px 12px 16px', fontSize: '0.9rem', width: '100%', boxSizing: 'border-box' }}
                 />
                 <button type="button" onClick={() => setShowPassword(!showPassword)} style={{ position: 'absolute', right: 14, top: '50%', transform: 'translateY(-50%)', background: 'none', border: 'none', cursor: 'pointer', color: 'rgba(255,255,255,0.3)', padding: 0 }}>
