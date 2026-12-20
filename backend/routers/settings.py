@@ -59,6 +59,7 @@ DEFAULT_CONFIG = {
     "ollama": {
         "model": "ssfdre38/gemma4-turbo:e4b",
         "max_tool_rounds": 5,
+        "require_tool_approval": True,
     },
     "telegram": {
         "bot_token": "",

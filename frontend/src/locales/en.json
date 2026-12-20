@@ -822,5 +822,12 @@
   "Süreç adı (örn. postgres)": "Process name (e.g. postgres)",
   "URL (örn. http://localhost:3000)": "URL (e.g. http://localhost:3000)",
   "Oturum süresi doldu veya sonlandırıldı. Lütfen tekrar giriş yapın.": "Your session has expired or was ended. Please sign in again.",
-  "Yetki yok": "Not authorized"
+  "Yetki yok": "Not authorized",
+  "Asistan bu işlemi yapmak istiyor:": "The assistant wants to run this action:",
+  "Onayla": "Approve",
+  "Onaylandı": "Approved",
+  "Reddedildi, çalıştırılmadı": "Rejected, not run",
+  "Riskli işlemler için onay iste": "Ask for approval on risky actions",
+  "Komut çalıştırma, dosya yazma, kapatma/yeniden başlatma gibi işlemler sohbette onayınız olmadan yapılmaz.": "Actions such as running commands, writing files or shutting down/restarting are not performed in chat without your approval.",
+  "onay bekliyor": "awaiting approval"
 }

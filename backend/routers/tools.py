@@ -570,17 +570,41 @@ def tool_cron(params: dict) -> str:
         return json.dumps({"error": str(e)}, ensure_ascii=False)
 
 
+# Asistanin settings tool'u ile okuyamayacagi/degistiremeyecegi alanlar. Onay ayari da
+# burada: model kendi onay adimini kapatamasin.
+AI_PROTECTED_KEYS = {"_password_hash", "users", "paired_devices"}
+AI_PROTECTED_SUBKEYS = {("ollama", "require_tool_approval")}
+_SECRET_MARKERS = ("password", "token", "api_key", "secret")
+
+
+def _redact_secrets(value):
+    if isinstance(value, dict):
+        return {
+            k: ("***" if any(m in k.lower() for m in _SECRET_MARKERS) and v else _redact_secrets(v))
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [_redact_secrets(v) for v in value]
+    return value
+
+
 def tool_settings(params: dict) -> str:
     action = params.get("action", "get")
     try:
         p = __import__("pathlib").Path(__file__).parent.parent / "config.json"
         if action == "get":
             cfg = json.loads(p.read_text()) if p.exists() else {}
-            return json.dumps({k: v for k, v in cfg.items() if k != "_password_hash"}, ensure_ascii=False)
+            visible = {k: v for k, v in cfg.items() if k not in AI_PROTECTED_KEYS}
+            return json.dumps(_redact_secrets(visible), ensure_ascii=False)
         elif action == "update":
             new_vals = params.get("values", {})
-            if not new_vals:
+            if not new_vals or not isinstance(new_vals, dict):
                 return json.dumps({"error": "values gerekli"}, ensure_ascii=False)
+            blocked = [k for k in new_vals if k in AI_PROTECTED_KEYS]
+            blocked += [f"{k}.{sk}" for k, sk in AI_PROTECTED_SUBKEYS
+                        if isinstance(new_vals.get(k), dict) and sk in new_vals[k]]
+            if blocked:
+                return json.dumps({"error": f"bu alanlar asistan tarafindan degistirilemez: {', '.join(blocked)}"}, ensure_ascii=False)
             cfg = json.loads(p.read_text()) if p.exists() else {}
             deep_update(cfg, new_vals)
             p.write_text(json.dumps(cfg, indent=2, ensure_ascii=False))
@@ -1234,6 +1258,35 @@ TOOLS: dict[str, dict] = {
 
 
 TOOL_SPECS = [t["spec"] for t in TOOLS.values()]
+
+
+# Sistemi degistiren tool'lar. Onay modu aciksa bunlar kullanici onaylamadan calismaz.
+ALWAYS_APPROVE = {
+    "exec_command", "write_file", "kill_process", "manage_service", "power",
+    "playbook_run", "firewall_native_add_rule",
+}
+# Bu tool'larin yalnizca okuma yapan aksiyonlari onaysiz calisir; digerleri onay ister.
+READ_ONLY_ACTIONS = {
+    "docker_action": ("action", {"logs", "compose_list"}),
+    "firewall": ("action", {"status", "rules"}),
+    "cron": ("action", {"list"}),
+    "settings": ("action", {"get"}),
+    "windows": ("what", {"services", "processes", "disks"}),
+}
+# Tool fonksiyonlarindaki varsayilan aksiyonlar (arguman verilmezse)
+_DEFAULT_ACTIONS = {"firewall": "status", "cron": "list", "settings": "get", "windows": "services"}
+
+
+def needs_approval(name: str, args) -> bool:
+    """Bu tool cagrisi sistemde degisiklik yapabiliyorsa True."""
+    if name in ALWAYS_APPROVE:
+        return True
+    rule = READ_ONLY_ACTIONS.get(name)
+    if rule is None:
+        return False
+    key, safe = rule
+    value = (args or {}).get(key, _DEFAULT_ACTIONS.get(name, "")) if isinstance(args, dict) else ""
+    return value not in safe
 
 
 def execute_tool(name: str, args: dict) -> str:

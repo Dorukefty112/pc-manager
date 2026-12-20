@@ -4,7 +4,7 @@ import { useI18n } from '../context/I18nContext'
 import {
   MessageSquare, Send, X, Cpu, Activity, HardDrive, Wifi,
   Server, Terminal, Thermometer, FileText, Package, Clock,
-  AlertTriangle, RefreshCw, Trash2, Cog, Bot,
+  AlertTriangle, RefreshCw, Trash2, Cog, Bot, ShieldAlert, Check,
 } from 'lucide-react'
 
 const TOOL_ICONS = {
@@ -47,6 +47,7 @@ function ToolCallDisplay({ name, status, args, result }) {
           {name}
         </span>
         {status === 'running' && <span className="text-cyan-500 animate-pulse">{t('çalışıyor...')}</span>}
+        {status === 'waiting' && <span className="text-amber-400">{t('onay bekliyor')}</span>}
         {expanded && (
           <pre className="text-[10px] text-gray-500 ml-auto overflow-x-auto max-w-[200px]">
             {JSON.stringify(args).slice(0, 100)}
@@ -58,6 +59,51 @@ function ToolCallDisplay({ name, status, args, result }) {
           {typeof result === 'string' ? result.slice(0, 500) : JSON.stringify(result, null, 1).slice(0, 500)}
         </pre>
       )}
+    </div>
+  )
+}
+
+function ApprovalCard({ approval, onDecide }) {
+  const { t } = useI18n()
+  const { name, args, status } = approval
+  const command = args?.command || args?.path || null
+  const otherArgs = Object.fromEntries(Object.entries(args || {}).filter(([k]) => k !== 'command' && !(k === 'path' && command === args?.path)))
+  const pending = status === 'pending' || status === 'sending'
+
+  return (
+    <div className={`border rounded-lg text-xs mb-2 p-3 ${
+      pending ? 'border-amber-600 bg-amber-900/15' :
+      status === 'approved' ? 'border-green-700 bg-green-900/10' :
+      'border-red-800 bg-red-900/10'
+    }`}>
+      <div className="flex items-center gap-2 mb-2">
+        <ShieldAlert size={14} className={pending ? 'text-amber-400' : status === 'approved' ? 'text-green-400' : 'text-red-400'} />
+        <span className="font-medium text-gray-200">{t('Asistan bu işlemi yapmak istiyor:')}</span>
+        <code className="text-amber-300">{name}</code>
+      </div>
+      {command && (
+        <pre className="bg-gray-950 rounded p-2 text-[11px] font-mono text-green-400 overflow-x-auto whitespace-pre-wrap break-all mb-2">{command}</pre>
+      )}
+      {Object.keys(otherArgs).length > 0 && (
+        <pre className="bg-gray-950 rounded p-2 text-[10px] text-gray-400 overflow-x-auto max-h-40 mb-2">{JSON.stringify(otherArgs, null, 1).slice(0, 1500)}</pre>
+      )}
+      {pending ? (
+        <div className="flex gap-2">
+          <button onClick={() => onDecide(approval.id, true)} disabled={status === 'sending'}
+            className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-green-700 hover:bg-green-600 text-white disabled:opacity-50">
+            <Check size={12} /> {t('Onayla')}
+          </button>
+          <button onClick={() => onDecide(approval.id, false)} disabled={status === 'sending'}
+            className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-gray-700 hover:bg-red-700 text-white disabled:opacity-50">
+            <X size={12} /> {t('Reddet')}
+          </button>
+        </div>
+      ) : (
+        <div className={status === 'approved' ? 'text-green-400' : 'text-red-400'}>
+          {status === 'approved' ? t('Onaylandı') : t('Reddedildi, çalıştırılmadı')}
+        </div>
+      )}
+      {approval.error && <div className="text-red-400 mt-1">{approval.error}</div>}
     </div>
   )
 }
@@ -81,6 +127,7 @@ export default function OllamaChat() {
   const [showTools, setShowTools] = useState(true)
   const [ollamaError, setOllamaError] = useState(null)
   const [streamingContent, setStreamingContent] = useState('')
+  const [approvals, setApprovals] = useState([])
   const messagesEndRef = useRef(null)
   const inputRef = useRef(null)
   const abortRef = useRef(null)
@@ -102,7 +149,7 @@ export default function OllamaChat() {
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
-  }, [messages, streamingContent, toolCalls])
+  }, [messages, streamingContent, toolCalls, approvals])
 
   const sendMessage = async () => {
     const msg = input.trim()
@@ -110,6 +157,7 @@ export default function OllamaChat() {
     setInput('')
     setStreamingContent('')
     setToolCalls([])
+    setApprovals([])
     setOllamaError(null)
 
     const userMsg = { role: 'user', content: msg }
@@ -192,6 +240,24 @@ export default function OllamaChat() {
               setToolCalls([...roundToolCalls])
             }
 
+            if (parsed.type === 'approval_required') {
+              setApprovals(prev => [...prev, { id: parsed.id, name: parsed.name, args: parsed.arguments, status: 'pending' }])
+              roundToolCalls = roundToolCalls.map(tc =>
+                tc.name === parsed.name && tc.status === 'running' ? { ...tc, status: 'waiting' } : tc
+              )
+              setToolCalls([...roundToolCalls])
+            }
+
+            if (parsed.type === 'approval_result') {
+              setApprovals(prev => prev.map(a =>
+                a.id === parsed.id ? { ...a, status: parsed.approved ? 'approved' : 'rejected' } : a
+              ))
+              roundToolCalls = roundToolCalls.map(tc =>
+                tc.name === parsed.name && tc.status === 'waiting' ? { ...tc, status: 'running' } : tc
+              )
+              setToolCalls([...roundToolCalls])
+            }
+
             if (parsed.type === 'info') {
               accumulated += `\n\n_${parsed.text}_`
               setStreamingContent(accumulated)
@@ -210,7 +276,21 @@ export default function OllamaChat() {
     setLoading(false)
     setStreamingContent('')
     setToolCalls([])
+    setApprovals([])
     abortRef.current = null
+  }
+
+  const decideApproval = async (id, approved) => {
+    setApprovals(prev => prev.map(a => a.id === id ? { ...a, status: 'sending', error: null } : a))
+    try {
+      await api(`/api/ollama/approve/${id}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ approved }),
+      })
+    } catch (e) {
+      setApprovals(prev => prev.map(a => a.id === id ? { ...a, status: 'pending', error: e.message } : a))
+    }
   }
 
   useEffect(() => {
@@ -227,6 +307,7 @@ export default function OllamaChat() {
     setMessages([])
     setStreamingContent('')
     setToolCalls([])
+    setApprovals([])
     setOllamaError(null)
   }
 
@@ -382,6 +463,14 @@ export default function OllamaChat() {
                 <div className="mb-3 space-y-1">
                   {toolCalls.map((tc, i) => (
                     <ToolCallDisplay key={i} name={tc.name} status={tc.status} args={tc.args} result={tc.result} />
+                  ))}
+                </div>
+              )}
+
+              {approvals.length > 0 && (
+                <div className="mb-3 space-y-1">
+                  {approvals.map(a => (
+                    <ApprovalCard key={a.id} approval={a} onDecide={decideApproval} />
                   ))}
                 </div>
               )}
