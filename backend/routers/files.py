@@ -1,5 +1,6 @@
 import os
 import shutil
+import stat as stat_mod
 import tarfile
 import zipfile
 from pathlib import Path
@@ -10,6 +11,8 @@ from .backups import safe_extract
 router = APIRouter(tags=["files"])
 
 MAX_EDIT_BYTES = 2 * 1024 * 1024
+UPLOAD_CHUNK_BYTES = 1024 * 1024
+MAX_SEARCH_RESULTS = 200
 ARCHIVE_SUFFIXES = (".tar.gz", ".tgz", ".tar", ".tar.bz2", ".tar.xz", ".zip")
 
 
@@ -73,9 +76,22 @@ async def upload_file(dest: str = Query(alias="dest"), file: UploadFile = File(.
     if not dest_path.is_dir():
         raise HTTPException(400, "destination must be a directory")
     file_path = dest_path / _safe_name(os.path.basename(file.filename or ""))
-    with open(file_path, "wb") as f:
-        content = await file.read()
-        f.write(content)
+    # Dosyayı parça parça yaz: büyük yüklemeler belleği doldurmasın.
+    # Önce geçici dosyaya yazılır, yarıda kalan yükleme var olan dosyayı bozmasın.
+    tmp_path = dest_path / f".{file_path.name}.pcm-upload"
+    try:
+        with open(tmp_path, "wb") as f:
+            while True:
+                chunk = await file.read(UPLOAD_CHUNK_BYTES)
+                if not chunk:
+                    break
+                f.write(chunk)
+        tmp_path.replace(file_path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+    finally:
+        await file.close()
     return {"success": True, "path": str(file_path)}
 
 @router.delete("/files/delete")
@@ -109,18 +125,23 @@ def rename_item(path: str = Query(alias="path"), new_name: str = Query(alias="ne
 @router.get("/files/search")
 def search_files(query: str = Query(alias="q"), root: str = Query("/")):
     results = []
+    needle = query.lower()
     try:
         for dirpath, dirnames, filenames in os.walk(root):
             for name in filenames + dirnames:
-                if query.lower() in name.lower():
-                    full = os.path.join(dirpath, name)
-                    try:
-                        stat = os.stat(full)
-                        results.append({"name": name, "path": full, "is_dir": os.path.isdir(full), "size": stat.st_size})
-                    except: pass
-            if len(results) >= 200:
-                break
-    except: pass
+                if needle not in name.lower():
+                    continue
+                full = os.path.join(dirpath, name)
+                try:
+                    stat = os.lstat(full)
+                except OSError:
+                    continue
+                results.append({"name": name, "path": full, "is_dir": stat_mod.S_ISDIR(stat.st_mode),
+                                 "size": stat.st_size})
+                if len(results) >= MAX_SEARCH_RESULTS:
+                    return results
+    except OSError:
+        pass
     return results
 
 
@@ -225,12 +246,21 @@ def create_archive(body: dict):
     if dest.name.endswith(".zip"):
         with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as zf:
             for item in items:
-                if item.is_dir():
-                    for root, _, files in os.walk(item):
-                        for f in files:
-                            full = Path(root) / f
-                            zf.write(full, full.relative_to(item.parent))
-                else:
+                if item.is_dir() and not item.is_symlink():
+                    # os.walk sembolik bağlantılı dizinlere girmez; dosya bağlantılarını da
+                    # takip etmeyip atlıyoruz ki arşive seçilen dizin dışındaki içerik sızmasın.
+                    for root, dirs, files in os.walk(item):
+                        for name in dirs + files:
+                            full = Path(root) / name
+                            if full.is_symlink():
+                                continue
+                            arcname = full.relative_to(item.parent)
+                            if full.is_dir():
+                                if not os.listdir(full):
+                                    zf.writestr(f"{arcname}/", "")
+                            elif full.is_file():
+                                zf.write(full, arcname)
+                elif item.is_file() and not item.is_symlink():
                     zf.write(item, item.name)
     elif dest.name.endswith((".tar.gz", ".tgz")):
         with tarfile.open(dest, "w:gz") as tar:

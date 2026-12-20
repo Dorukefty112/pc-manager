@@ -1,5 +1,18 @@
 # Changelog
 
+## [Yayınlanmadı]
+
+### Güvenlik
+- **AI asistanı riskli işlemlerden önce onay istiyor**: asistan `exec_command`, `write_file`, `power`, `kill_process`, `playbook_run`, güvenlik duvarı kuralı ekleme ile servis/Docker/cron/ayar/Windows komutu gibi değiştiren işlemleri artık sohbet ekranında "Onayla / Reddet" kartı gösterip onay gelmeden çalıştırmıyor (2 dk içinde cevap gelmezse işlem iptal). Bir web sayfasından gelen talimatla (prompt injection) komut çalıştırılmasını da engeller. **Ayarlar > Yapay Zeka Asistan > "Riskli işlemlerden önce onay iste"** ile kapatılabilir; varsayılan açık. Asistan bu ayarı kendisi kapatmaya çalışırsa da onay istenir.
+- Asistanın ayar aracı SMTP şifresi, Telegram bot token'ı, API anahtarı gibi gizli değerleri modele açık metin veriyordu; artık `***` olarak maskeleniyor, kullanıcı/şifre kayıtları hiç gösterilmiyor. Aynı araç `_password_hash`, `users`, `paired_devices` ve `ollama.require_confirmation` alanlarını onay verilse bile değiştiremiyor.
+- Kurulum sihirbazı boş şifreyi sessizce `pcmanager` yapıyordu. Artık boş veya 6 karakterden kısa şifre reddediliyor (diğer kullanıcı şifreleriyle aynı kural).
+- Zip arşivi oluştururken sembolik bağlantılar takip ediliyordu; seçilen dizindeki bir bağlantı arşive dizin dışındaki dosyaları koyabiliyordu. Bağlantılar artık atlanıyor, boş dizinler korunuyor.
+
+### Düzeltmeler
+- **Playbook paket adımı apt dışında çalışmıyordu**: `pacman -y install` / `zypper -y install` geçersiz komutlar. Her paket yöneticisi (apt, dnf, yum, pacman, zypper, Termux pkg) kendi sözdizimiyle çağrılıyor; bilinmeyen işlem artık sessizce "install" olmuyor, `-` ile başlayan veya kabuk karakteri içeren paket adları reddediliyor.
+- Dosya yükleme tüm dosyayı belleğe okuyordu (büyük dosyada telefon/küçük cihazda bellek tükeniyordu). Artık 1 MB'lık parçalarla geçici dosyaya yazılıp tamamlanınca yerine taşınıyor; yarıda kalan yükleme var olan dosyayı bozmuyor.
+- Dosya aramada 200 sonuç sınırı yalnızca dizin sonunda kontrol ediliyordu, sonuç sayısı sınırı aşabiliyordu. Artık tam sınırda duruyor.
+
 ## [2.2.1] — 2026-10-22
 
 Gerçek cihazda (Termux + Tailscale) bulunan oturum/yetkilendirme hataları ve bunların komşu sorunları.

@@ -570,17 +570,59 @@ def tool_cron(params: dict) -> str:
         return json.dumps({"error": str(e)}, ensure_ascii=False)
 
 
+# Asistanın settings aracıyla hiç dokunamayacağı alanlar (onay açık olsa bile)
+SETTINGS_TOOL_BLOCKED_KEYS = {"_password_hash", "users", "paired_devices"}
+SETTINGS_TOOL_BLOCKED_PATHS = {("ollama", "require_confirmation")}
+_SECRET_KEY_PARTS = ("password", "token", "secret", "api_key", "apikey", "totp", "hash")
+
+
+def _is_secret_key(key: str) -> bool:
+    k = str(key).lower()
+    return any(part in k for part in _SECRET_KEY_PARTS)
+
+
+def _mask_secrets(value):
+    """Şifre, token, API anahtarı gibi değerleri modele göstermeden maskele."""
+    if isinstance(value, dict):
+        out = {}
+        for k, v in value.items():
+            if _is_secret_key(k) and not isinstance(v, (dict, list)):
+                out[k] = "***" if v else ""
+            else:
+                out[k] = _mask_secrets(v)
+        return out
+    if isinstance(value, list):
+        return [_mask_secrets(v) for v in value]
+    return value
+
+
+def _blocked_setting_paths(values: dict) -> list[str]:
+    blocked = [k for k in values if k in SETTINGS_TOOL_BLOCKED_KEYS]
+    for section, key in SETTINGS_TOOL_BLOCKED_PATHS:
+        sub = values.get(section)
+        if isinstance(sub, dict) and key in sub:
+            blocked.append(f"{section}.{key}")
+        elif section in values and not isinstance(sub, dict):
+            blocked.append(section)
+    return blocked
+
+
 def tool_settings(params: dict) -> str:
     action = params.get("action", "get")
     try:
         p = __import__("pathlib").Path(__file__).parent.parent / "config.json"
         if action == "get":
             cfg = json.loads(p.read_text()) if p.exists() else {}
-            return json.dumps({k: v for k, v in cfg.items() if k != "_password_hash"}, ensure_ascii=False)
+            visible = {k: v for k, v in cfg.items() if k not in SETTINGS_TOOL_BLOCKED_KEYS}
+            return json.dumps(_mask_secrets(visible), ensure_ascii=False)
         elif action == "update":
             new_vals = params.get("values", {})
-            if not new_vals:
+            if not new_vals or not isinstance(new_vals, dict):
                 return json.dumps({"error": "values gerekli"}, ensure_ascii=False)
+            blocked = _blocked_setting_paths(new_vals)
+            if blocked:
+                return json.dumps({"error": "Bu ayarlar asistan tarafindan degistirilemez: " + ", ".join(blocked)},
+                                  ensure_ascii=False)
             cfg = json.loads(p.read_text()) if p.exists() else {}
             deep_update(cfg, new_vals)
             p.write_text(json.dumps(cfg, indent=2, ensure_ascii=False))
@@ -1234,6 +1276,34 @@ TOOLS: dict[str, dict] = {
 
 
 TOOL_SPECS = [t["spec"] for t in TOOLS.values()]
+
+# Sistemi değiştiren araçlar: asistan bunları çalıştırmadan önce kullanıcıdan onay ister
+# (ayarlardaki ollama.require_confirmation kapatılırsa sormaz).
+ALWAYS_CONFIRM_TOOLS = {
+    "exec_command", "write_file", "power", "kill_process",
+    "playbook_run", "firewall_native_add_rule",
+}
+# Bu araçlar yalnızca listedeki salt-okunur işlemlerde onaysız çalışır.
+READ_ONLY_ACTIONS = {
+    "manage_service": ("action", {"status"}, "status"),
+    "docker_action": ("action", {"logs", "compose_list", "inspect"}, ""),
+    "firewall": ("action", {"status", "rules"}, "status"),
+    "cron": ("action", {"list"}, "list"),
+    "settings": ("action", {"get"}, "get"),
+    "windows": ("what", {"services", "processes", "disks"}, "services"),
+}
+
+
+def requires_confirmation(name: str, args: dict | None) -> bool:
+    """Bu araç çağrısı sistemde değişiklik yapabilir mi?"""
+    if name in ALWAYS_CONFIRM_TOOLS:
+        return True
+    rule = READ_ONLY_ACTIONS.get(name)
+    if rule:
+        key, safe, default = rule
+        action = (args or {}).get(key, default) if isinstance(args, dict) else default
+        return action not in safe
+    return False
 
 
 def execute_tool(name: str, args: dict) -> str:

@@ -1,10 +1,12 @@
 import json
+import uuid
 import asyncio
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 import httpx
 
-from .tools import TOOL_SPECS, execute_tool
+from .tools import TOOL_SPECS, execute_tool, requires_confirmation
+from .settings import _load_config
 from dependencies import require_auth
 
 router = APIRouter(tags=["ollama"])
@@ -12,6 +14,23 @@ OLLAMA_URL = "http://localhost:11434/api/chat"
 OLLAMA_GENERATE_URL = "http://localhost:11434/api/generate"
 
 EMERGENCY_MODE = False
+
+# Onay bekleyen araç çağrıları: id -> {"event", "approved", "user"}
+PENDING_CONFIRMATIONS: dict[str, dict] = {}
+CONFIRM_TIMEOUT_SECONDS = 120
+CONFIRM_KEEPALIVE_SECONDS = 15
+
+
+def _confirmation_enabled() -> bool:
+    return bool(_load_config().get("ollama", {}).get("require_confirmation", True))
+
+
+def _rejected_result(reason: str) -> str:
+    return json.dumps({
+        "error": reason,
+        "rejected": True,
+        "note": "Kullanici bu islemi onaylamadi. Ayni islemi tekrar deneme; kullaniciya ne yapmak istedigini sor.",
+    }, ensure_ascii=False)
 
 SYSTEM_PROMPT = (
     "Sen PC Manager asistanisin. Kullanicinin Linux sistemini yonetmesine yardimci oluyorsun. "
@@ -95,6 +114,8 @@ async def chat_stream(body: dict, _auth: dict = Depends(require_auth)):
         raise HTTPException(400, "Son mesaj kullaniciya ait olmali")
 
     prompt = EMERGENCY_PROMPT if EMERGENCY_MODE else SYSTEM_PROMPT
+    confirm_enabled = _confirmation_enabled()
+    user = _auth.get("sub")
     full_messages = [{"role": "system", "content": prompt}] + messages
 
     async def agent_loop():
@@ -174,10 +195,39 @@ async def chat_stream(body: dict, _auth: dict = Depends(require_auth)):
                         current_messages.append(assistant_msg)
 
                         for tc in tool_calls:
-                            try:
-                                result = await asyncio.get_event_loop().run_in_executor(None, execute_tool, tc["name"], tc["arguments"])
-                            except Exception as tool_err:
-                                result = json.dumps({"error": f"Tool hatasi: {str(tool_err)[:200]}"}, ensure_ascii=False)
+                            approved = True
+                            if confirm_enabled and requires_confirmation(tc["name"], tc["arguments"]):
+                                confirm_id = uuid.uuid4().hex
+                                pending = {"event": asyncio.Event(), "approved": False, "user": user}
+                                PENDING_CONFIRMATIONS[confirm_id] = pending
+                                try:
+                                    yield f"data: {json.dumps({'type': 'confirm_required', 'id': confirm_id, 'name': tc['name'], 'arguments': tc['arguments'], 'timeout': CONFIRM_TIMEOUT_SECONDS}, ensure_ascii=False)}\n\n"
+                                    waited = 0
+                                    while not pending["event"].is_set() and waited < CONFIRM_TIMEOUT_SECONDS:
+                                        step = min(CONFIRM_KEEPALIVE_SECONDS, CONFIRM_TIMEOUT_SECONDS - waited)
+                                        try:
+                                            await asyncio.wait_for(pending["event"].wait(), step)
+                                        except asyncio.TimeoutError:
+                                            waited += step
+                                            # Bağlantı boşta kapanmasın diye SSE yorum satırı
+                                            yield ": keepalive\n\n"
+                                    if pending["event"].is_set():
+                                        approved = pending["approved"]
+                                        reason = "Kullanici islemi reddetti."
+                                    else:
+                                        approved = False
+                                        reason = "Onay suresi doldu, islem calistirilmadi."
+                                finally:
+                                    PENDING_CONFIRMATIONS.pop(confirm_id, None)
+                                yield f"data: {json.dumps({'type': 'confirm_result', 'id': confirm_id, 'name': tc['name'], 'approved': approved})}\n\n"
+
+                            if not approved:
+                                result = _rejected_result(reason)
+                            else:
+                                try:
+                                    result = await asyncio.get_event_loop().run_in_executor(None, execute_tool, tc["name"], tc["arguments"])
+                                except Exception as tool_err:
+                                    result = json.dumps({"error": f"Tool hatasi: {str(tool_err)[:200]}"}, ensure_ascii=False)
                             current_messages.append({
                                 "role": "tool",
                                 "name": tc["name"],
@@ -205,3 +255,16 @@ async def chat_stream(body: dict, _auth: dict = Depends(require_auth)):
         yield f"data: [DONE]\n\n"
 
     return StreamingResponse(agent_loop(), media_type="text/event-stream")
+
+
+@router.post("/ollama/confirm/{confirm_id}")
+async def confirm_tool_call(confirm_id: str, body: dict, _auth: dict = Depends(require_auth)):
+    """Asistanın onay beklediği bir işlemi onayla ya da reddet."""
+    pending = PENDING_CONFIRMATIONS.get(confirm_id)
+    if not pending:
+        raise HTTPException(404, "Onay bekleyen islem bulunamadi (suresi dolmus olabilir)")
+    if pending["user"] != _auth.get("sub"):
+        raise HTTPException(403, "Bu islemi yalnizca sohbeti baslatan kullanici onaylayabilir")
+    pending["approved"] = bool(body.get("approve"))
+    pending["event"].set()
+    return {"success": True, "approved": pending["approved"]}

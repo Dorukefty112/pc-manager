@@ -380,7 +380,7 @@
   "Tarayıcı sekmesinde görünecek": "Will appear in the browser tab",
   "Giriş şifresi": "Login password",
   "PC Manager'a giriş yapmak için": "To log into PC Manager",
-  "En az 4 karakter": "At least 4 characters",
+  "En az 6 karakter": "At least 6 characters",
   "Şifre tekrar": "Confirm password",
   "Kaydediliyor...": "Saving...",
   "Kurulumu Tamamla": "Complete Setup",
@@ -389,7 +389,7 @@
   "Site": "Site",
   "Site adınız": "Your site name",
   "Şifre gerekli": "Password is required",
-  "Şifre en az 4 karakter olmalı": "Password must be at least 4 characters",
+  "Şifre en az 6 karakter olmalı": "Password must be at least 6 characters",
   "Şifreler eşleşmiyor": "Passwords do not match",
   "Site adı gerekli": "Site name is required",
   "Kurulum hatası": "Setup error",
@@ -822,5 +822,12 @@
   "Süreç adı (örn. postgres)": "Process name (e.g. postgres)",
   "URL (örn. http://localhost:3000)": "URL (e.g. http://localhost:3000)",
   "Oturum süresi doldu veya sonlandırıldı. Lütfen tekrar giriş yapın.": "Your session has expired or was ended. Please sign in again.",
-  "Yetki yok": "Not authorized"
+  "Yetki yok": "Not authorized",
+  "onay bekliyor": "awaiting approval",
+  "reddedildi": "rejected",
+  "Asistan bir işlem yapmak istiyor": "The assistant wants to perform an action",
+  "Onayla": "Approve",
+  "Bu onay adımını Ayarlar > Yapay Zeka Asistan bölümünden kapatabilirsin.": "You can turn off this approval step in Settings > AI Assistant.",
+  "Riskli işlemlerden önce onay iste": "Ask before risky actions",
+  "Komut çalıştırma, dosya yazma, kapatma/yeniden başlatma gibi işlemler onayın olmadan yapılmaz.": "Running commands, writing files, shutdown/reboot and similar actions won't happen without your approval."
 }

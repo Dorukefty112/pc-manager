@@ -206,6 +206,11 @@ export default function SettingsPage() {
               onChange={e => update('ollama', 'max_tool_rounds', parseInt(e.target.value) || 1)}
               style={{ width: 80 }} />
           </SettingRow>
+          <SettingRow label={t('Riskli işlemlerden önce onay iste')}
+            desc={t('Komut çalıştırma, dosya yazma, kapatma/yeniden başlatma gibi işlemler onayın olmadan yapılmaz.')}>
+            <Toggle checked={config.ollama?.require_confirmation ?? true}
+              onChange={() => update('ollama', 'require_confirmation', !(config.ollama?.require_confirmation ?? true))} />
+          </SettingRow>
         </Section>
       )}
 

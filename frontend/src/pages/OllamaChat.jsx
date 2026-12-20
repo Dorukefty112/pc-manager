@@ -4,7 +4,7 @@ import { useI18n } from '../context/I18nContext'
 import {
   MessageSquare, Send, X, Cpu, Activity, HardDrive, Wifi,
   Server, Terminal, Thermometer, FileText, Package, Clock,
-  AlertTriangle, RefreshCw, Trash2, Cog, Bot,
+  AlertTriangle, RefreshCw, Trash2, Cog, Bot, ShieldAlert, Check,
 } from 'lucide-react'
 
 const TOOL_ICONS = {
@@ -36,6 +36,7 @@ function ToolCallDisplay({ name, status, args, result }) {
     <div className={`border rounded-lg text-xs mb-2 overflow-hidden transition-colors ${
       status === 'running' ? 'border-cyan-700 bg-cyan-900/10' :
       status === 'done' ? 'border-green-700 bg-green-900/10' :
+      status === 'rejected' ? 'border-red-800 bg-red-900/10' :
       'border-gray-700 bg-gray-800/50'
     }`}>
       <div className="flex items-center gap-2 px-3 py-1.5 cursor-pointer" onClick={() => setExpanded(!expanded)}>
@@ -47,6 +48,8 @@ function ToolCallDisplay({ name, status, args, result }) {
           {name}
         </span>
         {status === 'running' && <span className="text-cyan-500 animate-pulse">{t('çalışıyor...')}</span>}
+        {status === 'waiting' && <span className="text-amber-400">{t('onay bekliyor')}</span>}
+        {status === 'rejected' && <span className="text-red-400">{t('reddedildi')}</span>}
         {expanded && (
           <pre className="text-[10px] text-gray-500 ml-auto overflow-x-auto max-w-[200px]">
             {JSON.stringify(args).slice(0, 100)}
@@ -58,6 +61,40 @@ function ToolCallDisplay({ name, status, args, result }) {
           {typeof result === 'string' ? result.slice(0, 500) : JSON.stringify(result, null, 1).slice(0, 500)}
         </pre>
       )}
+    </div>
+  )
+}
+
+function ConfirmCard({ pending, onAnswer }) {
+  const { t } = useI18n()
+  const [sending, setSending] = useState(false)
+  const args = pending.args || {}
+  const detail = args.command || args.path || args.action || args.pid || JSON.stringify(args)
+  const answer = async (approve) => {
+    setSending(true)
+    await onAnswer(pending.id, approve)
+    setSending(false)
+  }
+  return (
+    <div className="border border-amber-700 bg-amber-900/10 rounded-lg p-3 mb-3 text-sm">
+      <div className="flex items-center gap-2 text-amber-300 font-medium mb-1">
+        <ShieldAlert size={16} /> {t('Asistan bir işlem yapmak istiyor')}
+      </div>
+      <div className="text-xs text-gray-300 mb-1"><code className="text-cyan-300">{pending.name}</code></div>
+      <pre className="bg-gray-950 rounded p-2 text-[11px] text-green-400 overflow-x-auto max-h-40 whitespace-pre-wrap break-all">
+        {typeof detail === 'string' ? detail : JSON.stringify(detail)}
+      </pre>
+      <div className="flex gap-2 mt-2">
+        <button disabled={sending} onClick={() => answer(true)}
+          className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-green-700 hover:bg-green-600 text-white text-xs disabled:opacity-50">
+          <Check size={14} /> {t('Onayla')}
+        </button>
+        <button disabled={sending} onClick={() => answer(false)}
+          className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-gray-700 hover:bg-red-700 text-white text-xs disabled:opacity-50">
+          <X size={14} /> {t('Reddet')}
+        </button>
+      </div>
+      <div className="text-[10px] text-gray-500 mt-2">{t('Bu onay adımını Ayarlar > Yapay Zeka Asistan bölümünden kapatabilirsin.')}</div>
     </div>
   )
 }
@@ -81,6 +118,7 @@ export default function OllamaChat() {
   const [showTools, setShowTools] = useState(true)
   const [ollamaError, setOllamaError] = useState(null)
   const [streamingContent, setStreamingContent] = useState('')
+  const [pendingConfirm, setPendingConfirm] = useState(null)
   const messagesEndRef = useRef(null)
   const inputRef = useRef(null)
   const abortRef = useRef(null)
@@ -192,6 +230,24 @@ export default function OllamaChat() {
               setToolCalls([...roundToolCalls])
             }
 
+            if (parsed.type === 'confirm_required') {
+              setPendingConfirm({ id: parsed.id, name: parsed.name, args: parsed.arguments })
+              roundToolCalls = roundToolCalls.map(tc =>
+                tc.name === parsed.name && tc.status === 'running' ? { ...tc, status: 'waiting' } : tc
+              )
+              setToolCalls([...roundToolCalls])
+            }
+
+            if (parsed.type === 'confirm_result') {
+              setPendingConfirm(null)
+              roundToolCalls = roundToolCalls.map(tc =>
+                tc.name === parsed.name && tc.status === 'waiting'
+                  ? { ...tc, status: parsed.approved ? 'running' : 'rejected' }
+                  : tc
+              )
+              setToolCalls([...roundToolCalls])
+            }
+
             if (parsed.type === 'info') {
               accumulated += `\n\n_${parsed.text}_`
               setStreamingContent(accumulated)
@@ -210,7 +266,21 @@ export default function OllamaChat() {
     setLoading(false)
     setStreamingContent('')
     setToolCalls([])
+    setPendingConfirm(null)
     abortRef.current = null
+  }
+
+  const answerConfirm = async (id, approve) => {
+    try {
+      const res = await authFetch(`/api/ollama/confirm/${id}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ approve }),
+      })
+      if (!res.ok) setPendingConfirm(null)
+    } catch {
+      setPendingConfirm(null)
+    }
   }
 
   useEffect(() => {
@@ -385,6 +455,8 @@ export default function OllamaChat() {
                   ))}
                 </div>
               )}
+
+              {pendingConfirm && <ConfirmCard pending={pendingConfirm} onAnswer={answerConfirm} />}
 
               <div className="flex justify-start">
                 <div className="bg-gray-800 rounded-2xl rounded-bl-md px-4 py-3 max-w-[85%] sm:max-w-[80%]">
